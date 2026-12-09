@@ -338,13 +338,13 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       score: this.score, streak: this.streak, idle: this.idle, moves: this.moves, lines: this.lines,
       charge: JSON.parse(JSON.stringify(this.charge)), prog: JSON.parse(JSON.stringify(this.prog)),
       boss: this.boss ? JSON.parse(JSON.stringify(this.boss)) : null, locked: this.locked ? { ti: this.locked.ti, turns: this.locked.turns } : null,
-      slimeClock: this.slimeClock, bombClock: this.bombClock, maxStreak: this.maxStreak, maxChain: this.maxChain };
+      slimeClock: this.slimeClock, bombClock: this.bombClock, maxStreak: this.maxStreak, maxChain: this.maxChain, extraMoves: this.extraMoves || 0 };
   };
   Game.prototype.restore = function (s) {
     this.board = s.board; this.tray = s.tray; this.score = s.score; this.streak = s.streak; this.idle = s.idle;
     this.moves = s.moves; this.lines = s.lines; this.charge = s.charge; this.prog = s.prog; this.over = false; this.won = false;
     this.boss = s.boss; this.locked = s.locked; this.slimeClock = s.slimeClock; this.bombClock = s.bombClock;
-    this.maxStreak = s.maxStreak || 0; this.maxChain = s.maxChain || 0;
+    this.maxStreak = s.maxStreak || 0; this.maxChain = s.maxChain || 0; this.extraMoves = s.extraMoves || 0;
   };
   // Cheap copy used by the simulator to look ahead (does not refill the tray)
   Game.prototype.clone = function () {
@@ -552,7 +552,30 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     for (var k in g) if ((this.prog[k] || 0) < g[k]) return false;
     return true;
   };
-  Game.prototype.movesLeft = function () { return this.cfg.moves ? this.cfg.moves - this.moves : Infinity; };
+  Game.prototype.movesLeft = function () { return this.cfg.moves ? this.cfg.moves + (this.extraMoves || 0) - this.moves : Infinity; };
+  // Continue after a loss. why: 'moves' | 'bomb' | 'room'. Returns { cleared: [cell idx], moves: n, bombs: n }
+  Game.prototype.revive = function (why) {
+    var res = { cleared: [], moves: 0, bombs: 0 }, b = this.board, self = this;
+    this.over = false; this.won = false; this.stuckOver = false; this.conts = (this.conts || 0) + 1;
+    if (why === 'bomb') {
+      var bt = Math.max(6, this.cfg.bombTimer || (this.boss ? this.boss.bombT : 8));
+      for (var i = 0; i < b.length; i++) if (b[i] && b[i].k === 4 && b[i].t <= 1) { b[i].t = bt; res.bombs++; }
+    }
+    if (this.cfg.moves && this.movesLeft() <= (why === 'moves' ? 0 : 2)) { var add = why === 'moves' ? 5 : 3; this.extraMoves = (this.extraMoves || 0) + add; res.moves = add; }
+    if (why === 'room' || !this.anyFit()) {
+      // clear the 3 fullest rows to make space
+      var rows = [];
+      for (var r = 0; r < N; r++) { var n = 0; for (var c = 0; c < N; c++) if (b[r * N + c]) n++; rows.push({ r: r, n: n }); }
+      rows.sort(function (x, y) { return y.n - x.n; });
+      rows.slice(0, 3).forEach(function (o) { for (var c = 0; c < N; c++) { var i = o.r * N + c; if (b[i]) { b[i] = null; res.cleared.push(i); } } });
+      this.locked = null;
+      var small = ['dot', 'i2', 'l3'], cfg = this.cfg;
+      this.tray = small.map(function (id) { return makePiece(shapesOf(id)[0], pickColor(cfg), 0); });
+      res.tray = true;
+    }
+    this.snap = null;
+    return res;
+  };
   Game.prototype.anyFit = function () {
     var b = this.board, self = this;
     return this.tray.some(function (p, i) { return p && !self.isLocked(i) && fitsAnywhere(b, p); });
@@ -911,8 +934,8 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     }
   };
   var SKIN_LIST = [
-    { id: 'jewel', name: 'Jewel', price: 0 }, { id: 'candy', name: 'Candy', price: 150 }, { id: 'glass', name: 'Glass', price: 250 },
-    { id: 'metal', name: 'Metal', price: 350 }, { id: 'pixel', name: 'Pixel', price: 500 }
+    { id: 'jewel', name: 'Jewel', price: 0 }, { id: 'candy', name: 'Candy', price: 250 }, { id: 'glass', name: 'Glass', price: 400 },
+    { id: 'metal', name: 'Metal', price: 600 }, { id: 'pixel', name: 'Pixel', price: 900 }
   ];
   // timer bomb + slime sprites
   function bombSprite(g, s) {
@@ -1362,11 +1385,12 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
 
   // ---------- save ----------
   var SAVE = { best: 0, bestG: 0, unlocked: 1, stars: [], music: true, sfx: true, seenHelp: false, coins: 0,
-    owned: { theme: ['cosmic'], skin: ['jewel'] }, theme: 'cosmic', skin: 'jewel', daily: { last: '', streak: 0, bestStreak: 0, done: [] }, beaten: {}, seen: {} };
+    owned: { theme: ['cosmic'], skin: ['jewel'] }, theme: 'cosmic', skin: 'jewel', daily: { last: '', streak: 0, bestStreak: 0, done: [] }, beaten: {}, seen: {},
+    bank: {}, purchases: [], noAds: false, ads: { day: '', rw: 0, lv: 0, last: 0 } };
   (function loadSave() {
     try {
       var raw = localStorage.getItem('gemstorm.v2');
-      if (raw) { var o = JSON.parse(raw); for (var k in o) SAVE[k] = o[k]; return; }
+      if (raw) { var o = JSON.parse(raw); for (var k in o) if (o[k] != null) SAVE[k] = o[k]; if (!SAVE.bank || typeof SAVE.bank !== 'object') SAVE.bank = {}; if (!Array.isArray(SAVE.purchases)) SAVE.purchases = []; if (!SAVE.ads || typeof SAVE.ads !== 'object') SAVE.ads = { day: '', rw: 0, lv: 0, last: 0 }; return; }
       var old = localStorage.getItem('gemstorm.v1');
       if (!old) return;
       var v = JSON.parse(old), OLD = ['spark', 'glow', 'gemrush', 'cold', 'shine', 'bedrock', 'prism', 'rubble', 'glacier', 'pressure', 'quarry', 'frostbite', 'vault', 'overload', 'gemstorm'];
@@ -1375,9 +1399,10 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       (v.stars || []).forEach(function (st, i) { var ni = idx(OLD[i]); if (ni >= 0 && st) { SAVE.stars[ni] = st; starSum += st; } });
       for (var i = 0; i < Math.min(OLD.length, v.unlocked || 1); i++) hi = Math.max(hi, idx(OLD[i]));
       SAVE.unlocked = Math.max(1, Math.min(LV.length, hi + 1));
-      SAVE.coins = starSum * 10;
+      SAVE.coins = starSum * 5;
     } catch (e) {}
   })();
+  function dailyReward(streak) { return 25 + 5 * Math.min(10, Math.max(1, streak) - 1); }
   function save() { try { localStorage.setItem('gemstorm.v2', JSON.stringify(SAVE)); } catch (e) {} }
   AU.musicOn = SAVE.music; AU.sfxOn = SAVE.sfx;
   G.setSkin(SAVE.skin);
@@ -1385,10 +1410,10 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   // ---------- themes ----------
   var THEMES = [
     { id: 'cosmic', name: 'Cosmic', price: 0, h1: 255, h2: 300, sat: 70, lit: [14, 20, 22], orbs: [280, 320, 200, 250, 330, 190, 300], border: ['rgba(160,120,255,0.65)', 'rgba(255,110,200,0.35)', 'rgba(80,200,255,0.6)'], board: 'rgba(14,6,34,0.72)', panel: ['#3a1670', '#1d0a3e'], motes: 'star', glow: '255,170,255' },
-    { id: 'ocean', name: 'Ocean', price: 150, h1: 205, h2: 185, sat: 75, lit: [11, 19, 25], orbs: [190, 210, 170, 230, 200, 180, 220], border: ['rgba(90,220,255,0.75)', 'rgba(80,255,210,0.35)', 'rgba(60,120,255,0.65)'], board: 'rgba(2,18,40,0.72)', panel: ['#0f4c7c', '#062440'], motes: 'bubble', glow: '120,230,255' },
-    { id: 'lava', name: 'Lava', price: 250, h1: 6, h2: 28, sat: 80, lit: [9, 15, 21], orbs: [10, 25, 0, 35, 15, 5, 40], border: ['rgba(255,140,40,0.8)', 'rgba(255,60,60,0.4)', 'rgba(255,210,80,0.65)'], board: 'rgba(30,6,4,0.75)', panel: ['#6b1a0c', '#2a0804'], motes: 'ember', glow: '255,150,60' },
-    { id: 'forest', name: 'Forest', price: 350, h1: 140, h2: 95, sat: 55, lit: [8, 14, 18], orbs: [120, 90, 150, 70, 140, 100, 160], border: ['rgba(140,255,140,0.65)', 'rgba(255,230,120,0.35)', 'rgba(80,200,140,0.65)'], board: 'rgba(4,22,10,0.72)', panel: ['#1f5a2a', '#0a2a12'], motes: 'firefly', glow: '200,255,140' },
-    { id: 'neon', name: 'Neon', price: 500, h1: 285, h2: 325, sat: 90, lit: [4, 8, 13], orbs: [300, 180, 320, 190, 280, 170, 330], border: ['rgba(255,60,220,0.95)', 'rgba(60,240,255,0.7)', 'rgba(255,60,220,0.95)'], board: 'rgba(6,0,16,0.82)', panel: ['#2a0650', '#0c0020'], motes: 'grid', glow: '255,80,230' }
+    { id: 'ocean', name: 'Ocean', price: 250, h1: 205, h2: 185, sat: 75, lit: [11, 19, 25], orbs: [190, 210, 170, 230, 200, 180, 220], border: ['rgba(90,220,255,0.75)', 'rgba(80,255,210,0.35)', 'rgba(60,120,255,0.65)'], board: 'rgba(2,18,40,0.72)', panel: ['#0f4c7c', '#062440'], motes: 'bubble', glow: '120,230,255' },
+    { id: 'lava', name: 'Lava', price: 400, h1: 6, h2: 28, sat: 80, lit: [9, 15, 21], orbs: [10, 25, 0, 35, 15, 5, 40], border: ['rgba(255,140,40,0.8)', 'rgba(255,60,60,0.4)', 'rgba(255,210,80,0.65)'], board: 'rgba(30,6,4,0.75)', panel: ['#6b1a0c', '#2a0804'], motes: 'ember', glow: '255,150,60' },
+    { id: 'forest', name: 'Forest', price: 600, h1: 140, h2: 95, sat: 55, lit: [8, 14, 18], orbs: [120, 90, 150, 70, 140, 100, 160], border: ['rgba(140,255,140,0.65)', 'rgba(255,230,120,0.35)', 'rgba(80,200,140,0.65)'], board: 'rgba(4,22,10,0.72)', panel: ['#1f5a2a', '#0a2a12'], motes: 'firefly', glow: '200,255,140' },
+    { id: 'neon', name: 'Neon', price: 900, h1: 285, h2: 325, sat: 90, lit: [4, 8, 13], orbs: [300, 180, 320, 190, 280, 170, 330], border: ['rgba(255,60,220,0.95)', 'rgba(60,240,255,0.7)', 'rgba(255,60,220,0.95)'], board: 'rgba(6,0,16,0.82)', panel: ['#2a0650', '#0c0020'], motes: 'grid', glow: '255,80,230' }
   ];
   function theme() { for (var i = 0; i < THEMES.length; i++) if (THEMES[i].id === SAVE.theme) return THEMES[i]; return THEMES[0]; }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -1622,7 +1647,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   var drag = null, aim = null, targeting = null, trayAnim = [0, 0, 0], dispScore = 0, dispCharge = {}, powerPulse = 0, placedFlash = {}, rotAnim = {};
   var overAnim = null, stuck = false, toast = null, lastEvT = 0, comboGlow = 0;
 
-  var seq = null, bossFx = null, runCoins = 0, milestones = [1500, 4000, 8000, 15000, 25000, 40000], mileCoins = [10, 20, 40, 60, 100, 150];
+  var seq = null, bossFx = null, runCoins = 0, milestones = [1500, 4000, 8000, 15000, 25000, 40000], mileCoins = [5, 10, 20, 30, 50, 75];
   function startGame(mode, li) {
     levelIdx = li == null ? -1 : li;
     var lvl = mode === 'adventure' ? LV[li] : mode === 'daily' ? dailyLevel() : null;
@@ -1818,13 +1843,15 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       if (active) { ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.setLineDash([6, 5]); ctx.lineDashOffset = -T * 30; ctx.beginPath(); ctx.arc(0, 0, r + 9, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
       ctx.restore(); ctx.globalAlpha = 1;
       text(ready ? pw.name.toUpperCase() : Math.floor(dispCharge[pw.id] + 0.05) + '/' + pw.cost, pc.x, pc.y + r + 15, 10, { weight: 800, fill: ready ? '#fff' : 'rgba(255,255,255,0.55)', shadow: false });
+      var bk = SAVE.bank[pw.id] || 0;
+      if (bk > 0 && !ready) { ctx.beginPath(); ctx.arc(pc.x + r * 0.78, pc.y - r * 0.78, 9, 0, 7); ctx.fillStyle = '#ffb020'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke(); text(String(bk), pc.x + r * 0.78, pc.y - r * 0.78 + 1, 10, { weight: 900, shadow: false }); }
       hit('pw' + pi, pc.x - r - 8, pc.y - r - 8, r * 2 + 16, r * 2 + 26, function () { tapPower(pw.id); });
     });
   }
   function tapPower(id) {
     if ((game.over && !stuck) || seq) return;
     if (targeting === id) { targeting = null; aim = null; AU.play('button'); return; }
-    if (!game.ready(id)) { AU.play('deny'); var pw = C.POWER_BY_ID[id]; showToast(pw.name + ': ' + pw.desc + '. Charges as you clear lines and gems.'); return; }
+    if (!game.ready(id)) { AU.play('button'); targeting = null; aim = null; modal = { type: 'power', t: 0, id: id }; return; }
     AU.play('button');
     if (id === 'undo') {
       if (!game.snap) { showToast('Nothing to rewind yet'); return; }
@@ -2133,11 +2160,11 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       var lv = curLevel(), ml = game.movesLeft(), stars = ml >= lv.moves * 0.3 ? 3 : ml >= lv.moves * 0.12 ? 2 : 1, reward = 0, isBoss = !!game.boss;
       if (game.mode === 'daily') {
         var d = SAVE.daily, td = todayStr();
-        if (d.last !== td) { d.streak = d.last === yesterdayStr() ? d.streak + 1 : 1; d.last = td; d.bestStreak = Math.max(d.bestStreak || 0, d.streak); d.done = (d.done || []).concat([td]).slice(-60); reward = 50 + 10 * Math.min(10, d.streak - 1); }
-        else reward = 5;
+        if (d.last !== td) { d.streak = d.last === yesterdayStr() ? d.streak + 1 : 1; d.last = td; d.bestStreak = Math.max(d.bestStreak || 0, d.streak); d.done = (d.done || []).concat([td]).slice(-60); reward = dailyReward(d.streak); }
+        else reward = 2;
       } else {
         var first = !SAVE.stars[levelIdx];
-        reward = (first ? 30 : 10) + 10 * stars + (isBoss && !SAVE.beaten[lv.id] ? 100 : 0);
+        reward = (first ? 15 + 5 * stars : 3 * stars) + (isBoss && !SAVE.beaten[lv.id] ? 50 : 0);
         if (isBoss) SAVE.beaten[lv.id] = 1;
         SAVE.stars[levelIdx] = Math.max(SAVE.stars[levelIdx] || 0, stars); SAVE.unlocked = Math.max(SAVE.unlocked, Math.min(LV.length, levelIdx + 2));
       }
@@ -2158,7 +2185,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       for (var r = N - 1; r >= 0; r--) for (var c = 0; c < N; c++) if (game.board[r * N + c]) order[r * N + c] = (cnt++) * 0.012;
       overAnim = { t0: T + dur + extra + 0.5, order: order };
       later(dur + extra + 0.5, function () { AU.play('gameover'); AU.duck(0.35); });
-      later(dur + extra + 1.3 + cnt * 0.012, function () { modal = { type: game.mode === 'endless' || grav ? 'over' : 'lose', t: 0, why: ev.lose }; });
+      later(dur + extra + 1.3 + cnt * 0.012, function () { offerContinue(ev.lose); });
     } else if (stuck) {
       later(dur, function () { if (stuck) showToast('No room! Use a power-up, or give up', 3); });
     }
@@ -2228,6 +2255,11 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     G.coin(ctx, -w / 2 + 16, 0, 10, T);
     text(str, 10, 1, 16, { weight: 900, fill: '#ffe27a', shadow: false });
     ctx.restore();
+    var px = x - w - 4, pr = 13 * spring('getcoins', press && press.id === 'getcoins' ? 0.85 : 1);
+    ctx.beginPath(); ctx.arc(px, y, pr, 0, 7); var pg = ctx.createLinearGradient(0, y - 13, 0, y + 13); pg.addColorStop(0, '#86efac'); pg.addColorStop(1, '#16a34a'); ctx.fillStyle = pg; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.stroke();
+    text('+', px, y + 1, 20, { weight: 900, shadow: false });
+    hit('getcoins', px - 20, y - 20, w + 28, 40, openStore);
   }
   function drawTitle() {
     floaters.forEach(function (fl) {
@@ -2262,13 +2294,331 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     roundIcon('tsfx', cx + 32, iy, 22, AU.sfxOn ? 'sfx' : 'sfx-off', toggleSfx);
     text('Original game · Sound, voice & music made with ElevenLabs', cx, H - SAFE.b - 16, 10, { weight: 600, fill: 'rgba(255,255,255,0.45)', shadow: false });
   }
+  // ---------- monetization: Stripe payments (TEST MODE), ads adapter, coin store, power-ups, continues ----------
+  var PAY = {
+    mode: 'test', // switch to 'live' (and swap the URLs for live Payment Links) at launch
+    items: {
+      coins500: { kind: 'coins', coins: 500, price: '$0.99', name: '500 Coins', url: 'https://buy.stripe.com/test_5kQ5kD8sU08d4Oud9PaMU00' },
+      coins3000: { kind: 'coins', coins: 3000, price: '$4.99', name: '3,000 Coins', tag: 'POPULAR', more: '+19% more', url: 'https://buy.stripe.com/test_dRm28raB2bQV4Oud9PaMU01' },
+      coins7500: { kind: 'coins', coins: 7500, price: '$9.99', name: '7,500 Coins', tag: 'BEST VALUE', more: '+49% more', url: 'https://buy.stripe.com/test_4gM7sL6kM2glgxc7PvaMU02' },
+      noads: { kind: 'noads', price: '$2.99', name: 'No Ads', url: 'https://buy.stripe.com/test_28E8wPaB23kpdl0fhXaMU03' }
+    }
+  };
+  var POWER_PRICE = { rotate: 40, undo: 60, reroll: 75, bomb: 150, laser: 200 };
+  var CONT_PRICE = [100, 200, 400, 800], CONT_TIME = 9;
+  var lastCheckout = null;
+  function fmt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function openModal(m) { m.back = modal; m.t = 0; modal = m; }
+  function closeTop() { modal = modal && modal.back ? modal.back : null; }
+  function navigate(u) { lastCheckout = u; if (window.__gemNavigate) window.__gemNavigate(u); else window.location.href = u; }
+  function checkPurchaseReturn() {
+    var q; try { q = new URLSearchParams(window.location.search); } catch (e) { return; }
+    var sku = q.get('purchase'), sess = q.get('session');
+    if (!sku) return;
+    try { history.replaceState(null, '', window.location.pathname + window.location.hash); } catch (e) {}
+    var it = PAY.items[sku];
+    if (!it || !sess || !/^cs_(test|live)_[A-Za-z0-9_]{6,240}$/.test(sess)) { showToast('That purchase link was incomplete, so nothing was added.', 3); return; }
+    if (SAVE.purchases.indexOf(sess) >= 0) { showToast('This purchase was already added ✓', 2.6); return; }
+    SAVE.purchases.push(sess); if (SAVE.purchases.length > 300) SAVE.purchases = SAVE.purchases.slice(-300);
+    if (it.kind === 'coins') SAVE.coins += it.coins; else SAVE.noAds = true;
+    save();
+    modal = { type: 'thanks', t: 0, sku: sku };
+    celebrate();
+  }
+  function celebrate() {
+    AU.play('win'); AU.play('coin'); coinBump = T + 0.6;
+    for (var i = 0; i < 7; i++) later(0.15 + i * 0.14, function () { burst(W * (0.15 + Math.random() * 0.7), H * (0.22 + Math.random() * 0.2), PCOL[Math.floor(Math.random() * 7)], 42, 560, { kind: 'spark', up: 180 }); });
+  }
+
+  // --- Ads adapter. Game code only calls GemAds.showInterstitial / GemAds.showRewarded.
+  // To add a real network later (AdSense for Games H5 / AdMob), register a provider with the same show(kind, placement, cb) shape
+  // and set ADS.provider. cb(true) = finished / reward earned, cb(false) = skipped / no fill.
+  var ADS = { provider: 'house', rewardCoins: 50, rewardCap: 3, everyLevels: 2, overGap: 45 };
+  var ad = null;
+  var HOUSE = {
+    n: 0,
+    cards: [
+      { id: 'noads', head: 'Play without interruptions', sub: 'Remove ads between levels and on game over. One-time purchase.', col: ['#0f5132', '#062016'] },
+      { id: 'daily', head: 'A new puzzle every day', sub: 'Everyone gets the same Daily Challenge. Keep your streak burning!', col: ['#7a2a06', '#1c0702'] },
+      { id: 'boss', head: '6 bosses are waiting', sub: 'Rock Golem, Slime King, Frost Wyrm… and the Void Eye at level 30.', col: ['#5c0a2a', '#17030b'] },
+      { id: 'gravity', head: 'Try GRAVITY mode', sub: 'Blocks fall after every clear and chain-react into huge combos.', col: ['#0b2e6b', '#030b1d'] },
+      { id: 'shop', head: 'Neon, Lava & Candy', sub: 'Unlock new board themes and block skins in the shop.', col: ['#3d0b6b', '#0e0220'] }
+    ],
+    show: function (kind, placement, cb) {
+      var list = HOUSE.cards.filter(function (c) { return !(SAVE.noAds && c.id === 'noads'); });
+      var card = kind === 'interstitial' && HOUSE.n % 2 === 0 ? HOUSE.cards[0] : list[HOUSE.n % list.length];
+      HOUSE.n++;
+      ad = { kind: kind, placement: placement, t: 0, card: card, cb: cb, wait: 5 };
+      press = null; drag = null; AU.duck(0.25);
+    }
+  };
+  var PROVIDERS = { house: HOUSE };
+  function adsDay() { var d = todayStr(); if (SAVE.ads.day !== d) { SAVE.ads.day = d; SAVE.ads.rw = 0; save(); } }
+  function rewardedLeft() { adsDay(); return Math.max(0, ADS.rewardCap - SAVE.ads.rw); }
+  var GemAds = window.GemAds = {
+    showInterstitial: function (placement, done) {
+      done = done || function () {};
+      if (SAVE.noAds) { done(false); return false; }
+      SAVE.ads.last = Date.now(); save();
+      PROVIDERS[ADS.provider].show('interstitial', placement, function () { done(true); });
+      return true;
+    },
+    showRewarded: function (placement, done) { PROVIDERS[ADS.provider].show('rewarded', placement, function (ok) { if (done) done(!!ok); }); return true; },
+    registerProvider: function (name, impl) { PROVIDERS[name] = impl; }, useProvider: function (name) { if (PROVIDERS[name]) ADS.provider = name; },
+    config: ADS
+  };
+  function closeAd(ok) { var a = ad; ad = null; AU.duck(modal ? 0.5 : 1); if (a && a.cb) a.cb(ok); }
+  function levelAd(fn) {
+    if (SAVE.noAds) { fn(); return; }
+    SAVE.ads.lv = (SAVE.ads.lv || 0) + 1; save();
+    if (SAVE.ads.lv % ADS.everyLevels === 0) GemAds.showInterstitial('between_levels', fn); else fn();
+  }
+  function overAd(fn) {
+    if (SAVE.noAds || (Date.now() - (SAVE.ads.last || 0)) / 1000 < ADS.overGap) { fn(); return; }
+    GemAds.showInterstitial('game_over', fn);
+  }
+  function watchForCoins() {
+    if (rewardedLeft() <= 0) { AU.play('deny'); showToast('That\'s all the reward ads for today. Come back tomorrow!', 2.4); return; }
+    AU.play('button');
+    GemAds.showRewarded('bonus_coins', function (ok) {
+      if (!ok) { showToast('Ad closed early, so no reward this time', 2); return; }
+      adsDay(); SAVE.ads.rw++; SAVE.coins += ADS.rewardCoins; save(); coinBump = T; AU.play('coin'); AU.play('ready');
+      burst(W / 2, H * 0.3, '#ffe27a', 40, 420, { kind: 'spark', g: 0 });
+      showToast('+' + ADS.rewardCoins + ' coins! ' + rewardedLeft() + ' reward ad' + (rewardedLeft() === 1 ? '' : 's') + ' left today', 2.4);
+    });
+  }
+  function drawAdArt(id, cx, cy, s) {
+    if (id === 'noads') {
+      ctx.save(); ctx.translate(cx, cy + Math.sin(T * 2) * 4);
+      G.rr(ctx, -s * 0.34, -s * 0.22, s * 0.68, s * 0.44, s * 0.08); ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.stroke();
+      text('AD', 0, 2, s * 0.24, { weight: 900, fill: 'rgba(255,255,255,0.85)', shadow: false });
+      ctx.lineWidth = s * 0.05; ctx.strokeStyle = '#ff4d6d'; ctx.beginPath(); ctx.arc(0, 0, s * 0.36, 0, 7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-s * 0.25, s * 0.25); ctx.lineTo(s * 0.25, -s * 0.25); ctx.stroke();
+      ctx.restore();
+      for (var i = 0; i < 5; i++) { var a = T * 0.8 + i * 1.256; G.drawBlock(ctx, i, cx + Math.cos(a) * s * 0.52 - 11, cy + Math.sin(a) * s * 0.34 - 11, 22, 0); }
+    } else if (id === 'daily') { G.flame(ctx, cx, cy, s * 0.62, T, true); text('7', cx, cy + s * 0.1, s * 0.2, { weight: 900, stroke: '#7a1a00', sw: 6 }); }
+    else if (id === 'boss') { BS.draw(ctx, 'void', cx - s * 0.2, cy, s * 0.5, { t: T, atk: Math.max(0, Math.sin(T * 1.7)) }); BS.draw(ctx, 'golem', cx + s * 0.24, cy + s * 0.06, s * 0.4, { t: T + 1 }); }
+    else if (id === 'gravity') {
+      var cs = s * 0.14;
+      var fk = Math.min(1, ((T * 0.7) % 1.4)), fe = fk * fk;
+      for (var c = 0; c < 5; c++) for (var r = 0; r < 3; r++) { var dy = r === 0 ? -cs * 1.6 * (1 - fe) : 0; G.drawBlock(ctx, (c + r * 2) % 7, cx + (c - 2.5) * cs, cy + (r - 1.8) * cs + dy, cs - 2, 0); }
+      text('CHAIN ×3!', cx, cy + s * 0.38, s * 0.11, { weight: 900, fill: '#9fe8ff', stroke: '#0b2e6b', sw: 5 });
+    } else if (id === 'shop') { previewTheme(THEMES[4], cx - s * 0.42, cy - s * 0.27, s * 0.84, s * 0.54); }
+  }
+  function drawAd() {
+    var a = ad, cd = a.card, cx = W / 2;
+    ctx.fillStyle = 'rgba(3,1,10,0.94)'; ctx.fillRect(0, 0, W, H);
+    var cw = Math.min(L.colW - 32, 360), avail = H - SAFE.t - SAFE.b - 150, ch = Math.min(avail, 480), x = cx - cw / 2, y = SAFE.t + 76 + (avail - ch) / 2;
+    var k = back(a.t / 0.35);
+    ctx.save(); ctx.translate(cx, y + ch / 2); ctx.scale(k, k); ctx.translate(-cx, -(y + ch / 2));
+    var g = ctx.createLinearGradient(0, y, 0, y + ch); g.addColorStop(0, cd.col[0]); g.addColorStop(1, cd.col[1]);
+    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 30; G.rr(ctx, x, y, cw, ch, 24); ctx.fillStyle = g; ctx.fill(); ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.stroke();
+    ctx.save(); G.rr(ctx, x, y, cw, ch, 24); ctx.clip(); drawAdArt(cd.id, cx, y + ch * 0.3, Math.min(cw * 0.9, ch * 0.55)); ctx.restore();
+    text('GEMSTORM', cx, y + ch * 0.58, 12, { weight: 900, fill: 'rgba(255,255,255,0.55)', shadow: false });
+    text(cd.head, cx, y + ch * 0.58 + 30, cd.head.length > 22 ? 21 : 24, { weight: 900, stroke: 'rgba(0,0,0,0.35)', sw: 5 });
+    wrap(cd.sub, cw - 50, 14, 600).forEach(function (ln, n) { text(ln, cx, y + ch * 0.58 + 62 + n * 20, 14, { weight: 600, fill: 'rgba(255,255,255,0.85)', shadow: false }); });
+    ctx.restore();
+    // labels
+    var lx = L.x0 + 18, ly = SAFE.t + 30;
+    G.rr(ctx, lx, ly - 12, 34, 24, 6); ctx.fillStyle = '#ffd84d'; ctx.fill();
+    text('AD', lx + 17, ly + 1, 12, { weight: 900, fill: '#3b2300', shadow: false });
+    text(a.kind === 'rewarded' ? 'Reward ad · house ad' : 'House ad', lx + 44, ly + 1, 12, { weight: 700, align: 'left', fill: 'rgba(255,255,255,0.6)', shadow: false });
+    var left = Math.max(0, a.wait - a.t), rx = W - L.x0 - 34;
+    var bw = Math.min(cw, 300), by = y + ch + 18;
+    if (a.kind === 'interstitial') {
+      if (left > 0) {
+        ctx.beginPath(); ctx.arc(rx, ly, 18, 0, 7); ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill();
+        ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(rx, ly, 18, -Math.PI / 2, -Math.PI / 2 + (left / a.wait) * Math.PI * 2); ctx.stroke();
+        text(String(Math.ceil(left)), rx, ly + 1, 15, { weight: 900, shadow: false });
+      } else button('adskip', W - L.x0 - 116, ly - 20, 100, 40, 'Skip  ✕', 'ghost', function () { AU.play('button'); closeAd(true); });
+      if (cd.id === 'noads' && !SAVE.noAds) button('adcta', cx - bw / 2, by, bw, 54, 'REMOVE ADS · ' + PAY.items.noads.price, 'green', function () { AU.play('button'); closeAd(true); openNoAds(); });
+      else if (left <= 0) button('adcont', cx - bw / 2, by, bw, 54, 'CONTINUE', 'blue', function () { AU.play('button'); closeAd(true); });
+      else text('You can skip in ' + Math.ceil(left) + 's', cx, by + 27, 13, { weight: 700, fill: 'rgba(255,255,255,0.55)', shadow: false });
+    } else {
+      var bx = cx - bw / 2;
+      G.rr(ctx, bx, by, bw, 8, 4); ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
+      G.rr(ctx, bx, by, bw * Math.min(1, a.t / a.wait), 8, 4); ctx.fillStyle = '#7dffb0'; ctx.fill();
+      if (left > 0) text('Reward in ' + Math.ceil(left) + 's', cx, by + 30, 14, { weight: 800, fill: '#d1fae5', shadow: false });
+      else button('adclaim', bx, by + 18, bw, 54, 'COLLECT REWARD', 'green', function () { AU.play('button'); closeAd(true); });
+      text('✕', rx, ly + 1, 20, { weight: 900, fill: 'rgba(255,255,255,0.6)', shadow: false });
+      hit('adclose', rx - 22, ly - 22, 44, 44, function () { AU.play('button'); closeAd(false); });
+    }
+  }
+
+  // --- coin store / no ads / checkout / thanks
+  function openStore() { AU.play('button'); openModal({ type: 'store' }); }
+  function openNoAds() { openModal({ type: 'noads' }); }
+  function askCheckout(sku) { AU.play('button'); openModal({ type: 'checkout', sku: sku }); }
+  function testBadge(x, y) {
+    if (PAY.mode !== 'test') return;
+    var s = 'TEST MODE · no real charges'; ctx.font = '900 10px ' + FONT; var w = ctx.measureText(s).width + 18;
+    G.rr(ctx, x - w / 2, y - 10, w, 20, 10); ctx.fillStyle = 'rgba(255,170,40,0.18)'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,190,80,0.8)'; ctx.stroke();
+    text(s, x, y + 1, 10, { weight: 900, fill: '#ffc861', shadow: false });
+  }
+  function coinStack(x, y, n) { for (var i = 0; i < n; i++) G.coin(ctx, x + (i % 2 ? 7 : -7) * (n > 1 ? 1 : 0), y - i * 6 + (n > 2 ? 6 : 0), 12, T + i * 0.3); }
+  function noAdsIcon(x, y, s) {
+    G.rr(ctx, x - s * 0.5, y - s * 0.32, s, s * 0.64, s * 0.12); ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
+    text('AD', x, y + 1, s * 0.34, { weight: 900, fill: '#fff', shadow: false });
+    ctx.lineWidth = s * 0.08; ctx.strokeStyle = '#ff4d6d'; ctx.beginPath(); ctx.arc(x, y, s * 0.5, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(x - s * 0.35, y + s * 0.35); ctx.lineTo(x + s * 0.35, y - s * 0.35); ctx.stroke();
+  }
+  function closeX(id, x, y) {
+    ctx.beginPath(); ctx.arc(x, y, 16, 0, 7); ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
+    text('✕', x, y + 1, 15, { weight: 900, shadow: false });
+    hit(id, x - 22, y - 22, 44, 44, function () { AU.play('button'); closeTop(); });
+  }
+  function drawStoreModal(m, pw) {
+    var cx = W / 2, w = Math.min(L.colW - 20, 390), h = Math.min(H - SAFE.t - SAFE.b - 24, 660), p = panel(w, h), btns = [];
+    text('GET COINS', cx, p.y + 34, 26, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 5 });
+    testBadge(cx, p.y + 62);
+    G.coin(ctx, cx - 30, p.y + 90, 9, T); text(fmt(SAVE.coins), cx - 16, p.y + 91, 15, { weight: 900, align: 'left', fill: '#ffe27a', shadow: false });
+    var rh = Math.min(76, (h - 250) / 5), y = p.y + 112, ix = p.x + 14, iw = w - 28;
+    ['coins500', 'coins3000', 'coins7500'].forEach(function (sku, i) {
+      var it = PAY.items[sku], ry = y + i * (rh + 8), hot = !!it.tag;
+      G.rr(ctx, ix, ry, iw, rh, 16); ctx.fillStyle = hot ? 'rgba(255,216,77,0.12)' : 'rgba(0,0,0,0.32)'; ctx.fill();
+      ctx.lineWidth = hot ? 2 : 1; ctx.strokeStyle = sku === 'coins3000' ? '#ff7eb3' : sku === 'coins7500' ? '#ffd84d' : 'rgba(255,255,255,0.18)'; ctx.stroke();
+      coinStack(ix + 34, ry + rh / 2 + 2, i + 1);
+      text(it.name, ix + 66, ry + rh / 2 - (it.more ? 8 : 0), 18, { weight: 900, align: 'left', shadow: false });
+      if (it.more) text(it.more, ix + 66, ry + rh / 2 + 14, 11, { weight: 800, align: 'left', fill: '#7dffb0', shadow: false });
+      if (it.tag) { ctx.font = '900 9px ' + FONT; var tw = ctx.measureText(it.tag).width + 14; G.rr(ctx, ix + iw - tw - 10, ry - 8, tw, 17, 8); ctx.fillStyle = sku === 'coins3000' ? '#ff3d7f' : '#ff9f1c'; ctx.fill(); text(it.tag, ix + iw - tw / 2 - 10, ry + 1, 9, { weight: 900, shadow: false }); }
+      btns.push(['pk_' + sku, ix + iw - 104, ry + (rh - 44) / 2, 92, 44, it.price, 'gold', function () { askCheckout(sku); }]);
+    });
+    var ny = y + 3 * (rh + 8);
+    G.rr(ctx, ix, ny, iw, rh, 16); ctx.fillStyle = 'rgba(34,197,94,0.12)'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(125,255,176,0.5)'; ctx.stroke();
+    noAdsIcon(ix + 34, ny + rh / 2, 30);
+    text('No Ads', ix + 66, ny + rh / 2 - 8, 18, { weight: 900, align: 'left', shadow: false });
+    text(SAVE.noAds ? 'Active on this device ✓' : 'No ads between levels, forever', ix + 66, ny + rh / 2 + 13, 11, { weight: 700, align: 'left', fill: '#bbf7d0', shadow: false });
+    if (!SAVE.noAds) btns.push(['pk_noads', ix + iw - 104, ny + (rh - 44) / 2, 92, 44, PAY.items.noads.price, 'green', function () { AU.play('button'); openNoAds(); }]);
+    else text('✓', ix + iw - 40, ny + rh / 2, 26, { weight: 900, fill: '#7dffb0', shadow: false });
+    var wy = ny + rh + 8, lft = rewardedLeft();
+    G.rr(ctx, ix, wy, iw, rh, 16); ctx.fillStyle = 'rgba(59,130,246,0.14)'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(125,211,252,0.5)'; ctx.stroke();
+    ctx.save(); ctx.translate(ix + 34, wy + rh / 2); ctx.beginPath(); ctx.moveTo(-8, -11); ctx.lineTo(12, 0); ctx.lineTo(-8, 11); ctx.closePath(); ctx.fillStyle = '#7dd3fc'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#7dd3fc'; ctx.beginPath(); ctx.arc(1, 0, 18, 0, 7); ctx.stroke(); ctx.restore();
+    text('Watch an ad', ix + 66, wy + rh / 2 - 8, 17, { weight: 900, align: 'left', shadow: false });
+    text('+' + ADS.rewardCoins + ' coins · ' + lft + ' of ' + ADS.rewardCap + ' left today', ix + 66, wy + rh / 2 + 13, 11, { weight: 700, align: 'left', fill: '#bae6fd', shadow: false });
+    btns.push(['pk_watch', ix + iw - 104, wy + (rh - 44) / 2, 92, 44, lft ? 'WATCH' : 'DONE', lft ? 'blue' : 'ghost', watchForCoins]);
+    var fy = wy + rh + 22;
+    text('Restore purchases', cx, fy, 12, { weight: 900, fill: 'rgba(255,255,255,0.8)', shadow: false });
+    wrap('Purchases are saved on this device. If you clear your browser data or switch devices, contact support with your Stripe receipt and we will restore them.', w - 50, 11, 600).forEach(function (ln, n) { text(ln, cx, fy + 17 + n * 15, 11, { weight: 600, fill: 'rgba(255,255,255,0.55)', shadow: false }); });
+    ctx.restore();
+    btns.forEach(function (b) { button.apply(null, b); });
+    closeX('stclose', p.x + w - 26, p.y + 26);
+  }
+  function drawNoAdsModal(m) {
+    var cx = W / 2, w = Math.min(L.colW - 32, 360), p = panel(w, 540);
+    noAdsIcon(cx, p.y + 86, 74);
+    text('NO ADS', cx, p.y + 158, 30, { weight: 900, fill: '#7dffb0', stroke: '#063b1d', sw: 6 });
+    testBadge(cx, p.y + 190);
+    ['No ads between adventure levels', 'No ads on game over', 'Reward ads stay optional for bonus coins', 'One-time purchase, yours forever'].forEach(function (s2, i) {
+      var yy = p.y + 228 + i * 30; text('✓', p.x + 36, yy, 16, { weight: 900, fill: '#7dffb0', shadow: false }); text(s2, p.x + 56, yy, 14, { weight: 700, align: 'left', fill: '#f0fdf4', shadow: false });
+    });
+    wrap(SAVE.noAds ? 'You\'re ad-free on this device ✓' : 'Restore purchases: your purchase is saved on this device. Switched devices? Contact support with your Stripe receipt.', w - 50, 11, 600).forEach(function (ln, n) { text(ln, cx, p.y + 352 + n * 15, 11, { weight: 600, fill: SAVE.noAds ? '#7dffb0' : 'rgba(255,255,255,0.55)', shadow: false }); });
+    ctx.restore();
+    var bw = w - 60;
+    if (!SAVE.noAds) button('noadsbuy', cx - bw / 2, p.y + 404, bw, 60, 'REMOVE ADS', 'green', function () { askCheckout('noads'); }, PAY.items.noads.price + ' · one time');
+    button('noadsno', cx - bw / 2, p.y + (SAVE.noAds ? 404 : 476), bw, 46, SAVE.noAds ? 'GREAT' : 'NOT NOW', 'ghost', function () { AU.play('button'); closeTop(); });
+  }
+  function drawCheckoutModal(m) {
+    var cx = W / 2, w = Math.min(L.colW - 32, 360), p = panel(w, 430), it = PAY.items[m.sku], inRun = scene === 'game' && game && !game.over;
+    text('SECURE CHECKOUT', cx, p.y + 38, 22, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 5 });
+    text('powered by Stripe', cx, p.y + 62, 12, { weight: 800, fill: '#a5b4fc', shadow: false });
+    if (it.kind === 'coins') coinStack(cx - 60, p.y + 112, 3); else noAdsIcon(cx - 60, p.y + 106, 40);
+    text(it.name, cx - 30, p.y + 100, 20, { weight: 900, align: 'left', shadow: false }); text(it.price, cx - 30, p.y + 124, 16, { weight: 900, align: 'left', fill: '#7dffb0', shadow: false });
+    testBadge(cx, p.y + 162);
+    var lines = (PAY.mode === 'test' ? ['Test card: 4242 4242 4242 4242, any future date, any CVC. No real money is charged.'] : []).concat(['You\'ll come back to Gemstorm automatically and your purchase is added.']);
+    if (inRun) lines.push('Note: your current run will end when you leave the game.');
+    var yy = p.y + 190; lines.forEach(function (l2) { wrap(l2, w - 50, 12, 600).forEach(function (ln) { text(ln, cx, yy, 12, { weight: 600, fill: 'rgba(255,255,255,0.75)', shadow: false }); yy += 17; }); yy += 6; });
+    ctx.restore();
+    var bw = w - 60;
+    button('cogo', cx - bw / 2, p.y + 300, bw, 56, 'GO TO CHECKOUT', 'green', function () { AU.play('button'); navigate(it.url); });
+    button('cono', cx - bw / 2, p.y + 366, bw, 44, 'CANCEL', 'ghost', function () { AU.play('button'); closeTop(); });
+  }
+  function drawThanksModal(m) {
+    var cx = W / 2, w = Math.min(L.colW - 32, 340), p = panel(w, 360), it = PAY.items[m.sku];
+    text('THANK YOU!', cx, p.y + 44, 30, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 6 });
+    if (it.kind === 'coins') { var pop = back((m.t - 0.2) / 0.5); ctx.save(); ctx.translate(cx, p.y + 128); ctx.scale(pop * 1.8, pop * 1.8); coinStack(0, 8, 3); ctx.restore(); text('+' + fmt(Math.round(Math.min(1, m.t / 1.2) * it.coins)) + ' coins', cx, p.y + 200, 28, { weight: 900, fill: '#ffe27a', stroke: '#5a3a06', sw: 5 }); }
+    else { noAdsIcon(cx, p.y + 128, 64); text('Ads removed forever', cx, p.y + 200, 22, { weight: 900, fill: '#7dffb0', stroke: '#063b1d', sw: 5 }); }
+    text(PAY.mode === 'test' ? 'Test purchase · no real charge' : 'Purchase complete', cx, p.y + 234, 12, { weight: 700, fill: 'rgba(255,255,255,0.6)', shadow: false });
+    ctx.restore();
+    button('thxok', cx - (w - 60) / 2, p.y + 270, w - 60, 56, 'AWESOME!', 'gold', function () { AU.play('button'); modal = null; });
+  }
+  // --- power-ups for coins (use now, or banked charges bought in the shop)
+  function grantCharge(id) { game.charge[id] = C.POWER_BY_ID[id].cost; dispCharge[id] = game.charge[id]; powerPulse = 1; }
+  function powerTarget(id) { if (id === 'undo' && !game.snap) { showToast('Nothing to rewind yet'); return false; } return true; }
+  function drawPowerModal(m) {
+    var cx = W / 2, w = Math.min(L.colW - 32, 340), pw = C.POWER_BY_ID[m.id], bank = SAVE.bank[m.id] || 0, price = POWER_PRICE[m.id], p = panel(w, 400);
+    var col = { rotate: '#5eead4', undo: '#93c5fd', reroll: '#fcd34d', bomb: '#ff6b8a', laser: '#c084fc' }[m.id];
+    ctx.save(); ctx.translate(cx, p.y + 70); ctx.shadowColor = col; ctx.shadowBlur = 24; ctx.beginPath(); ctx.arc(0, 0, 34, 0, 7);
+    var g = ctx.createRadialGradient(-8, -10, 2, 0, 0, 34); g.addColorStop(0, '#fff'); g.addColorStop(0.35, col); g.addColorStop(1, 'rgba(30,10,60,1)'); ctx.fillStyle = g; ctx.fill(); ctx.restore();
+    G.icon(ctx, m.id, cx, p.y + 70, 40, '#fff');
+    text(pw.name.toUpperCase(), cx, p.y + 128, 24, { weight: 900, stroke: '#2b0a4a', sw: 5 });
+    text(pw.desc, cx, p.y + 154, 13, { weight: 700, fill: '#e9d5ff', shadow: false });
+    text('Charges as you clear lines (' + Math.floor(game.charge[m.id]) + '/' + pw.cost + ')', cx, p.y + 176, 11, { weight: 600, fill: 'rgba(255,255,255,0.55)', shadow: false });
+    G.coin(ctx, cx - 40, p.y + 202, 8, T); text('You have ' + fmt(SAVE.coins), cx - 28, p.y + 203, 12, { weight: 800, align: 'left', fill: '#ffe27a', shadow: false });
+    ctx.restore();
+    var bw = w - 60, by = p.y + 224, afford = SAVE.coins >= price;
+    var use = function (fromBank) {
+      if (!powerTarget(m.id)) return;
+      if (fromBank) SAVE.bank[m.id] = bank - 1; else SAVE.coins -= price;
+      save(); modal = null; grantCharge(m.id); AU.play('ready'); coinBump = T; tapPower(m.id);
+    };
+    if (bank > 0) { button('pwbank', cx - bw / 2, by, bw, 52, 'USE BANKED', 'green', function () { use(true); }, bank + ' in your bank'); by += 62; }
+    if (afford) button('pwbuy', cx - bw / 2, by, bw, 52, 'USE NOW · ' + price, 'gold', function () { use(false); }, 'coins');
+    else button('pwget', cx - bw / 2, by, bw, 52, 'GET COINS', 'purple', function () { openStore(); }, 'Need ' + price + ' coins');
+    by += 62;
+    if (bank === 0) by -= 0;
+    button('pwno', cx - bw / 2, Math.min(by, p.y + p.h - 58), bw, 44, 'CANCEL', 'ghost', function () { AU.play('button'); modal = null; });
+  }
+  // --- continue after a loss
+  function contPrice() { return CONT_PRICE[Math.min(CONT_PRICE.length - 1, game.conts || 0)]; }
+  function offerContinue(why) { modal = { type: 'continue', t: 0, why: why }; AU.play('ready', { rate: 0.8 }); }
+  function doContinue(via) {
+    var why = modal.why; modal = null;
+    var r = game.revive(why); overAnim = null; stuck = false; targeting = null;
+    if (via === 'ad') game.adCont = true;
+    AU.duck(1); AU.play('ready'); AU.play('reroll'); flash = 0.5; shake = Math.max(shake, 8);
+    r.cleared.forEach(function (i, n) { var c = cellXY(i); if (n % 2 === 0) burst(c.x + L.cell / 2, c.y + L.cell / 2, PCOL[n % 7], 8, 260, { kind: 'spark', g: 0 }); });
+    if (r.tray) spawnTray();
+    popText('CONTINUE!', W / 2, L.by + L.bs * 0.4, 44, 'combo');
+    var msg = []; if (r.moves) msg.push('+' + r.moves + ' moves'); if (r.bombs) msg.push('bomb timer reset'); if (r.cleared.length) msg.push('3 rows cleared'); if (r.tray) msg.push('fresh pieces');
+    if (msg.length) showToast(msg.join(' · '), 2.4);
+    stuck = !game.anyFit();
+  }
+  function declineContinue() {
+    var why = modal.why, run = game.mode === 'endless' || game.mode === 'gravity'; modal = null;
+    overAd(function () { modal = { type: run ? 'over' : 'lose', t: 0, why: why }; AU.duck(0.35); });
+  }
+  function drawContinueModal(m) {
+    var cx = W / 2, w = Math.min(L.colW - 32, 350), p = panel(w, game.adCont ? 404 : 472), left = Math.max(0, CONT_TIME - m.t), price = contPrice(), afford = SAVE.coins >= price;
+    text('CONTINUE?', cx, p.y + 44, 32, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 6 });
+    text(m.why === 'bomb' ? 'A timer bomb went off!' : m.why === 'moves' ? 'Out of moves' : 'Out of room', cx, p.y + 76, 15, { weight: 800, fill: '#ff8fb8', shadow: false });
+    var rr = 40, ry = p.y + 136;
+    ctx.beginPath(); ctx.arc(cx, ry, rr, 0, 7); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fill();
+    ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.strokeStyle = left < 3 ? '#ff4d6d' : '#ffd84d'; ctx.beginPath(); ctx.arc(cx, ry, rr, -Math.PI / 2, -Math.PI / 2 + (left / CONT_TIME) * Math.PI * 2); ctx.stroke();
+    var pulse = 1 + 0.08 * Math.max(0, Math.sin((m.t % 1) * Math.PI));
+    ctx.save(); ctx.translate(cx, ry); ctx.scale(pulse, pulse); text(String(Math.ceil(left)), 0, 2, 34, { weight: 900, stroke: '#2b0a4a', sw: 5 }); ctx.restore();
+    var eff = m.why === 'bomb' ? 'Resets the bomb timer' + (game.cfg.moves && game.movesLeft() <= 2 ? ' + 3 moves' : '') : m.why === 'moves' ? '+5 moves to finish the job' : 'Clears 3 rows + a fresh, playable tray';
+    text(eff, cx, p.y + 200, 14, { weight: 800, fill: '#f3e8ff', shadow: false });
+    ctx.restore();
+    if (left <= 0 && modal === m) { declineContinue(); return; }
+    var bw = w - 60, by = p.y + 226;
+    if (!game.adCont) { button('cad', cx - bw / 2, by, bw, 58, '▶  WATCH AD', 'blue', function () { AU.play('button'); GemAds.showRewarded('continue', function (ok) { if (ok && modal === m) doContinue('ad'); else if (!ok) showToast('Watch the whole ad to continue for free', 2); }); }, 'Free · once per run'); by += 68; }
+    if (afford) button('ccoin', cx - bw / 2, by, bw, 58, 'CONTINUE · ' + price, 'gold', function () { SAVE.coins -= price; save(); coinBump = T; AU.play('coin'); doContinue('coins'); }, 'coins' + (game.conts ? ' (price doubles each time)' : ' · you have ' + fmt(SAVE.coins)));
+    else button('cget', cx - bw / 2, by, bw, 58, 'GET COINS', 'purple', function () { openStore(); }, 'Continue costs ' + price + ' · you have ' + fmt(SAVE.coins));
+    by += 68;
+    button('cno', cx - bw / 2, by, bw, 44, 'No thanks', 'ghost', function () { AU.play('button'); declineContinue(); });
+  }
+
   // ---------- shop ----------
   var shopTab = 'theme';
-  function shopItems() { return shopTab === 'theme' ? THEMES : G.SKIN_LIST; }
+  function shopItems() { return shopTab === 'theme' ? THEMES : shopTab === 'skin' ? G.SKIN_LIST : C.POWERS.map(function (p) { return { id: p.id, name: p.name, price: POWER_PRICE[p.id], desc: p.desc }; }); }
   function owned(kind, id) { return SAVE.owned[kind].indexOf(id) >= 0; }
   function equipped(kind, id) { return SAVE[kind] === id; }
   function equip(kind, id) { SAVE[kind] = id; if (kind === 'skin') G.setSkin(id); save(); }
   function shopTap(kind, it, cx, cy) {
+    if (kind === 'power') {
+      if (SAVE.coins < it.price) { AU.play('deny'); showToast('Need ' + (it.price - SAVE.coins) + ' more coins', 1.8); openStore(); return; }
+      AU.play('button'); modal = { type: 'buy', t: 0, kind: kind, item: it }; return;
+    }
     if (owned(kind, it.id)) {
       if (equipped(kind, it.id)) { AU.play('button'); return; }
       equip(kind, it.id); AU.play('ready'); burst(cx, cy, '#ffe27a', 24, 320, { kind: 'spark', g: 0 }); showToast(it.name + ' equipped', 1.4); return;
@@ -2277,6 +2627,13 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     AU.play('button'); modal = { type: 'buy', t: 0, kind: kind, item: it };
   }
   function buy(kind, it) {
+    if (kind === 'power') {
+      if (SAVE.coins < it.price) return;
+      SAVE.coins -= it.price; SAVE.bank[it.id] = (SAVE.bank[it.id] || 0) + 1; save();
+      modal = null; AU.play('coin'); AU.play('ready'); coinBump = T;
+      burst(W / 2, H * 0.4, '#ffe27a', 30, 380, { kind: 'spark', g: 0 });
+      showToast(it.name + ' charge banked (' + SAVE.bank[it.id] + '). Tap ' + it.name + ' in a game to use it.', 2.4); return;
+    }
     if (SAVE.coins < it.price || owned(kind, it.id)) return;
     SAVE.coins -= it.price; SAVE.owned[kind].push(it.id); equip(kind, it.id); save();
     modal = null; AU.play('coin'); AU.play('win', { vol: 0.6 }); coinBump = T;
@@ -2312,24 +2669,25 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     coinPill();
     var tw = Math.min(L.colW - 40, 330), tx = cx - tw / 2, ty = top + 52;
     G.rr(ctx, tx, ty, tw, 40, 20); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fill();
-    ['theme', 'skin'].forEach(function (k, i) {
-      var on = shopTab === k, x = tx + 4 + i * (tw / 2 - 4);
-      if (on) { G.rr(ctx, x, ty + 4, tw / 2 - 4, 32, 16); var g = ctx.createLinearGradient(0, ty, 0, ty + 36); g.addColorStop(0, '#d8b4fe'); g.addColorStop(1, '#9333ea'); ctx.fillStyle = g; ctx.fill(); }
-      text(k === 'theme' ? 'BOARD THEMES' : 'BLOCK SKINS', x + (tw / 2 - 4) / 2, ty + 21, 13, { weight: 900, fill: on ? '#fff' : 'rgba(255,255,255,0.6)', shadow: false });
-      hit('tab' + k, x, ty, tw / 2, 40, function () { if (shopTab !== k) { shopTab = k; AU.play('button'); sceneT = T - 0.25; } });
+    var tabw = (tw - 8) / 3;
+    ['theme', 'skin', 'power'].forEach(function (k, i) {
+      var on = shopTab === k, x = tx + 4 + i * tabw;
+      if (on) { G.rr(ctx, x, ty + 4, tabw, 32, 16); var g = ctx.createLinearGradient(0, ty, 0, ty + 36); g.addColorStop(0, '#d8b4fe'); g.addColorStop(1, '#9333ea'); ctx.fillStyle = g; ctx.fill(); }
+      text(k === 'theme' ? 'THEMES' : k === 'skin' ? 'SKINS' : 'POWER-UPS', x + tabw / 2, ty + 21, 12, { weight: 900, fill: on ? '#fff' : 'rgba(255,255,255,0.6)', shadow: false });
+      hit('tab' + k, x, ty, tabw, 40, function () { if (shopTab !== k) { shopTab = k; AU.play('button'); sceneT = T - 0.25; } });
     });
-    var items = shopItems(), kind = shopTab, gw = Math.min(L.colW - 28, 380), cw = (gw - 12) / 2, chh = Math.min(170, (H - SAFE.b - (ty + 56) - 40) / 3 - 10), gx = cx - gw / 2, gy = ty + 56;
+    var items = shopItems(), kind = shopTab, gw = Math.min(L.colW - 28, 380), cw = (gw - 12) / 2, chh = Math.min(170, (H - SAFE.b - (ty + 56) - 100) / 3 - 10), gx = cx - gw / 2, gy = ty + 56;
     items.forEach(function (it, i) {
       var r = Math.floor(i / 2), c = i % 2, x = gx + c * (cw + 12), y = gy + r * (chh + 10);
       if (items.length % 2 && i === items.length - 1) x = cx - cw / 2;
       var ent = back((T - sceneT - i * 0.05) / 0.4); if (ent <= 0.01) return;
-      var own = owned(kind, it.id), eq = equipped(kind, it.id), afford = SAVE.coins >= it.price;
+      var isP = kind === 'power', own = !isP && owned(kind, it.id), eq = !isP && equipped(kind, it.id), afford = SAVE.coins >= it.price;
       var ps = spring('card' + kind + i, press && press.id === 'card' + kind + i ? 0.94 : 1) * ent;
       ctx.save(); ctx.translate(x + cw / 2, y + chh / 2); ctx.scale(ps, ps); ctx.translate(-x - cw / 2, -y - chh / 2);
       G.rr(ctx, x, y, cw, chh, 16); ctx.fillStyle = eq ? 'rgba(120,255,170,0.16)' : 'rgba(0,0,0,0.38)'; ctx.fill();
       ctx.lineWidth = eq ? 3 : 1.5; ctx.strokeStyle = eq ? '#7dffb0' : 'rgba(255,255,255,0.2)'; ctx.stroke();
       var ph = chh - 64;
-      if (kind === 'theme') previewTheme(it, x + 8, y + 8, cw - 16, ph); else previewSkin(it.id, x + 8, y + 8, cw - 16, ph);
+      if (kind === 'theme') previewTheme(it, x + 8, y + 8, cw - 16, ph); else if (kind === 'skin') previewSkin(it.id, x + 8, y + 8, cw - 16, ph); else powerCardArt(it, x + 8, y + 8, cw - 16, ph);
       text(it.name.toUpperCase(), x + cw / 2, y + ph + 22, 15, { weight: 900, shadow: false });
       var sy = y + chh - 22;
       if (eq) text('✓ EQUIPPED', x + cw / 2, sy, 12, { weight: 900, fill: '#7dffb0', shadow: false });
@@ -2338,7 +2696,18 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       ctx.restore();
       hit('card' + kind + i, x, y, cw, chh, function () { shopTap(kind, it, x + cw / 2, y + chh / 2); });
     });
+    var gbw = Math.min(260, L.colW - 60);
+    button('shopget', cx - gbw / 2, H - SAFE.b - 84, gbw, 50, 'GET COINS', 'gold', openStore);
     text('Earn coins: levels, stars, bosses, daily challenge & endless milestones', cx, H - SAFE.b - 16, 10, { weight: 600, fill: 'rgba(255,255,255,0.5)', shadow: false });
+  }
+  function powerCardArt(it, x, y, w, h) {
+    var col = { rotate: '#5eead4', undo: '#93c5fd', reroll: '#fcd34d', bomb: '#ff6b8a', laser: '#c084fc' }[it.id], cx = x + w / 2, cy = y + h / 2 - 6, r = Math.min(26, h * 0.3);
+    G.rr(ctx, x, y, w, h, 12); ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fill();
+    ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 16; ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7);
+    var g = ctx.createRadialGradient(cx - 6, cy - 8, 2, cx, cy, r); g.addColorStop(0, '#fff'); g.addColorStop(0.35, col); g.addColorStop(1, 'rgba(30,10,60,1)'); ctx.fillStyle = g; ctx.fill(); ctx.restore();
+    G.icon(ctx, it.id, cx, cy, r * 1.15, '#fff');
+    text(it.desc, cx, y + h - 12, 10, { weight: 700, fill: 'rgba(255,255,255,0.7)', shadow: false });
+    var bk = SAVE.bank[it.id] || 0; if (bk) { G.rr(ctx, x + w - 46, y + 6, 40, 20, 10); ctx.fillStyle = '#ffb020'; ctx.fill(); text('×' + bk, x + w - 26, y + 17, 11, { weight: 900, shadow: false }); }
   }
   // ---------- daily ----------
   var DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2377,12 +2746,12 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     if (lv.boss) BS.draw(ctx, lv.boss.id, px + pw - 50, py + 70, 70, { t: T });
     var by = py + ph + 16, bw = Math.min(280, pw);
     if (done) text('✓ Completed today! Replay for fun.', cx, by + 8, 14, { weight: 800, fill: '#7dffb0', shadow: false });
-    else { var rw = 50 + 10 * Math.min(10, (SAVE.daily.last === yesterdayStr() ? SAVE.daily.streak + 1 : 1) - 1); G.coin(ctx, cx - 82, by + 8, 10, T); text('Win for +' + rw + ' coins', cx + 8, by + 9, 15, { weight: 900, fill: '#ffe27a', shadow: false }); }
+    else { var rw = dailyReward(SAVE.daily.last === yesterdayStr() ? SAVE.daily.streak + 1 : 1); G.coin(ctx, cx - 82, by + 8, 10, T); text('Win for +' + rw + ' coins', cx + 8, by + 9, 15, { weight: 900, fill: '#ffe27a', shadow: false }); }
     button('dplay', cx - bw / 2, by + 28, bw, 60, done ? 'PLAY AGAIN' : 'PLAY', 'fire', function () { AU.play('button'); startGame('daily'); });
     var mid = new Date(); mid.setHours(24, 0, 0, 0); var left = Math.max(0, mid - now), hh = Math.floor(left / 3600000), mm = Math.floor(left / 60000) % 60;
     text('New puzzle in ' + hh + 'h ' + mm + 'm · Same puzzle for every player today', cx, Math.min(H - SAFE.b - 16, by + 108), 11, { weight: 600, fill: 'rgba(255,255,255,0.55)', shadow: false });
   }
-  function leaveGame() { modal = null; AU.duck(1); C.setSeed(null); scene = game && game.mode === 'adventure' ? 'map' : game && game.mode === 'daily' ? 'daily' : 'title'; sceneT = T; resize(); }
+  function leaveGame() { modal = null; toast = null; AU.duck(1); C.setSeed(null); scene = game && game.mode === 'adventure' ? 'map' : game && game.mode === 'daily' ? 'daily' : 'title'; sceneT = T; resize(); }
   function toggleMusic() { AU.unlock(); SAVE.music = !SAVE.music; AU.setMusic(SAVE.music); save(); AU.play('button'); }
   function toggleSfx() { SAVE.sfx = !SAVE.sfx; AU.setSfx(SAVE.sfx); save(); AU.play('button'); }
 
@@ -2438,6 +2807,12 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   function drawModal() {
     if (!modal) return;
     var m = modal, cx = W / 2, pw = Math.min(L.colW - 32, 360), bw = pw - 60, p;
+    if (m.type === 'store') return drawStoreModal(m);
+    if (m.type === 'noads') return drawNoAdsModal(m);
+    if (m.type === 'checkout') return drawCheckoutModal(m);
+    if (m.type === 'thanks') return drawThanksModal(m);
+    if (m.type === 'power') return drawPowerModal(m);
+    if (m.type === 'continue') return drawContinueModal(m);
     if (m.type === 'help') {
       p = panel(pw, 560);
       text('HOW TO PLAY', cx, p.y + 40, 26, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 5 });
@@ -2521,7 +2896,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       }
       ctx.restore();
       var adv = game.mode === 'adventure';
-      if (win && adv && levelIdx < LV.length - 1) button('next', cx - bw / 2, p.y + 252, bw, 58, 'NEXT LEVEL', 'green', function () { AU.play('button'); startGame('adventure', levelIdx + 1); });
+      if (win && adv && levelIdx < LV.length - 1) button('next', cx - bw / 2, p.y + 252, bw, 58, 'NEXT LEVEL', 'green', function () { AU.play('button'); var nx = levelIdx + 1; levelAd(function () { startGame('adventure', nx); }); });
       else if (win) button('next', cx - bw / 2, p.y + 252, bw, 58, adv ? 'ENDLESS MODE' : 'SHOP', 'gold', function () { AU.play('button'); if (adv) startGame('endless'); else { modal = null; scene = 'shop'; sceneT = T; AU.duck(1); } });
       else button('retry', cx - bw / 2, p.y + 252, bw, 58, 'RETRY', 'gold', function () { AU.play('button'); startGame(game.mode, levelIdx); });
       button('map', cx - bw / 2, p.y + 324, bw, 52, adv ? 'LEVEL MAP' : 'HOME', 'blue', function () { AU.play('button'); leaveGame(); });
@@ -2529,8 +2904,8 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     if (m.type === 'buy') {
       p = panel(pw, 350);
       var it = m.item;
-      text('UNLOCK ' + it.name.toUpperCase() + '?', cx, p.y + 40, 22, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 5 });
-      if (m.kind === 'theme') previewTheme(it, cx - 90, p.y + 66, 180, 120); else previewSkin(it.id, cx - 90, p.y + 66, 180, 120);
+      text(m.kind === 'power' ? 'BANK 1 ' + it.name.toUpperCase() + '?' : 'UNLOCK ' + it.name.toUpperCase() + '?', cx, p.y + 40, 22, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 5 });
+      if (m.kind === 'theme') previewTheme(it, cx - 90, p.y + 66, 180, 120); else if (m.kind === 'skin') previewSkin(it.id, cx - 90, p.y + 66, 180, 120); else powerCardArt(it, cx - 90, p.y + 66, 180, 120);
       G.coin(ctx, cx - 40, p.y + 212, 11, T); text(String(it.price), cx + 8, p.y + 213, 22, { weight: 900, fill: '#ffe27a', shadow: false });
       text('You have ' + SAVE.coins + ' coins', cx, p.y + 238, 12, { weight: 700, fill: 'rgba(255,255,255,0.6)', shadow: false });
       ctx.restore();
@@ -2576,7 +2951,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       var dt = Math.min(0.05, (now - (last || now)) / 1000); last = now;
       if (hitStop > 0) { hitStop -= dt; dt = 0; }
       T += dt; DT = dt || 0.0001;
-      if (modal) modal.t += dt;
+      if (modal && !ad) modal.t += dt;
       if (timers.length) { var due = timers.filter(function (tm) { return T >= tm.at; }); timers = timers.filter(function (tm) { return T < tm.at; }); due.forEach(function (tm) { tm.fn(); }); }
       if (scene === 'game') updSeq();
       comboGlow = Math.max(0, comboGlow - dt * 1.2);
@@ -2592,6 +2967,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       if (flash > 0) { ctx.fillStyle = 'rgba(255,240,255,' + flash * 0.5 + ')'; ctx.fillRect(0, 0, W, H); }
       drawToast();
       if (modal) { var keep = hits; hits = []; btnN = 0; drawModal(); if (scene !== 'game') drawFx(); }
+      if (ad) { hits = []; btnN = 0; ad.t += dt; drawAd(); }
     } catch (e) {
       if (!errShown) { errShown = true; console.error(e); var d = document.getElementById('err'); if (d) { d.style.display = 'block'; d.textContent = 'Oops: ' + e.message; } }
     }
@@ -2655,10 +3031,13 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     get save() { return SAVE; }, get seq() { return seq; }, get busy() { return !!seq || shots.length > 0 || timers.length > 0; }, get bossFx() { return bossFx; },
     addCoins: function (n) { SAVE.coins += n; save(); }, scene2: function (s) { scene = s; sceneT = T; modal = null; },
     shopTab: function (k) { shopTab = k; }, dailyLevel: function () { return dailyLevel(); }, hits: function () { return hits.map(function (h) { return { id: h.id, x: h.x + h.w / 2, y: h.y + h.h / 2 }; }); },
-    bossEnter: function () { bossEnter(); }, place: function (ti, r, c) { var ev = game.place(ti, r, c); if (ev) handlePlace(ev); return ev; }
+    bossEnter: function () { bossEnter(); }, get ad() { return ad; }, pay: PAY, ads: ADS, powerPrice: POWER_PRICE, contPrice: function () { return contPrice(); },
+    get lastCheckout() { return lastCheckout; }, openStore: function () { openStore(); }, openNoAds: function () { modal = null; openNoAds(); }, rewardedLeft: function () { return rewardedLeft(); },
+    endCheck: function (ev) { endCheck(ev); }, tapPower: function (id) { tapPower(id); }, place: function (ti, r, c) { var ev = game.place(ti, r, c); if (ev) handlePlace(ev); return ev; }
   };
 
   resize();
+  checkPurchaseReturn();
   requestAnimationFrame(frame);
 })();
 </script>
