@@ -128,6 +128,12 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     for (var r = 0; r <= N - p.h; r++) for (var c = 0; c <= N - p.w; c++) if (canPlace(b, p, r, c)) return true;
     return false;
   }
+  // pieces can be rotated freely, so "fits" means fits in ANY of the 4 rotations
+  function fitsAnyRot(b, p) {
+    var q = { cells: p.cells, w: p.w, h: p.h, gem: p.gem };
+    for (var k = 0; k < 4; k++) { if (fitsAnywhere(b, q)) return true; rotatePiece(q); }
+    return false;
+  }
   function fullLines(b) {
     var rows = [], cols = [];
     for (var r = 0; r < N; r++) { var f = true; for (var c = 0; c < N; c++) if (!b[r * N + c]) { f = false; break; } if (f) rows.push(r); }
@@ -252,14 +258,14 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       var ok;
       if (mercy === 3) ok = canPlaceAll(o, pcs);
       else if (mercy === 2) ok = canPlaceAll(o, pcs.slice(0, 2)) || canPlaceAll(o, pcs.slice(1)) || canPlaceAll(o, [pcs[0], pcs[2]]);
-      else ok = pcs.some(function (p) { return fitsAnywhere(st.board, p); });
+      else ok = pcs.some(function (p) { return fitsAnyRot(st.board, p); });
       if (ok) { best = shapes; break; }
     }
     if (!best) {
       best = [];
       var small = SHAPES.filter(function (s) { return s.t === 0; });
       for (var j = 0; j < 3; j++) {
-        var fits = small.filter(function (s) { return fitsAnywhere(st.board, s); });
+        var fits = small.filter(function (s) { return fitsAnyRot(st.board, s); });
         best.push(fits.length ? fits[ri(fits.length)] : SHAPES[0]);
       }
     }
@@ -268,8 +274,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   }
 
   // ---- Powers ----
-  var POWERS = [
-    { id: 'rotate', name: 'Twist', cost: 4, desc: 'Turn a tray piece 90°' },
+  var POWERS = [ // Twist removed in v4: tray pieces can be rotated for free by tapping them
     { id: 'undo', name: 'Rewind', cost: 6, desc: 'Take back your last move' },
     { id: 'reroll', name: 'Shuffle', cost: 7, desc: 'Swap the tray for new pieces' },
     { id: 'bomb', name: 'Bomb', cost: 9, desc: 'Blast a 3×3 area' },
@@ -529,7 +534,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     for (var t = 0; t < 3; t++) if (this.tray[t]) slots.push(t);
     if (slots.length < 2) return;
     // grab the piece that fits best (the most useful one)
-    var self = this, fit = slots.filter(function (t) { return fitsAnywhere(self.board, self.tray[t]); });
+    var self = this, fit = slots.filter(function (t) { return fitsAnyRot(self.board, self.tray[t]); });
     var pickFrom = fit.length >= 2 ? fit : slots;
     this.locked = { ti: pickFrom[ri(pickFrom.length)], turns: 2 };
     ev.lock = this.locked.ti;
@@ -537,7 +542,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   Game.prototype.releaseLockIfStuck = function (ev) {
     if (!this.locked) return;
     var self = this, others = false;
-    for (var t = 0; t < 3; t++) if (t !== this.locked.ti && this.tray[t] && fitsAnywhere(this.board, this.tray[t])) others = true;
+    for (var t = 0; t < 3; t++) if (t !== this.locked.ti && this.tray[t] && fitsAnyRot(this.board, this.tray[t])) others = true;
     if (!others) { this.locked = null; ev.unlock = true; }
   };
   Game.prototype.track = function (ev) {
@@ -578,7 +583,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   };
   Game.prototype.anyFit = function () {
     var b = this.board, self = this;
-    return this.tray.some(function (p, i) { return p && !self.isLocked(i) && fitsAnywhere(b, p); });
+    return this.tray.some(function (p, i) { return p && !self.isLocked(i) && fitsAnyRot(b, p); });
   };
   Game.prototype.checkEnd = function (ev) {
     var lv = this.levelMode();
@@ -673,7 +678,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   }
 
   var api = { N: N, COLORS: COLORS, SHAPES: SHAPES, BASES: BASES, POWERS: POWERS, POWER_BY_ID: POWER_BY_ID, BOSSES: BOSSES, Game: Game,
-    canPlace: canPlace, fitsAnywhere: fitsAnywhere, previewClear: previewClear, setSeed: setSeed, makePiece: makePiece,
+    canPlace: canPlace, fitsAnywhere: fitsAnywhere, fitsAnyRot: fitsAnyRot, previewClear: previewClear, setSeed: setSeed, makePiece: makePiece,
     shapesOf: shapesOf, rotatePiece: rotatePiece, emptyBoard: emptyBoard, lineIdx: lineIdx, applyGravity: applyGravity,
     cloneBoard: cloneBoard, makeDaily: makeDaily, hashStr: hashStr };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.GemCore = api;
@@ -1390,7 +1395,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   (function loadSave() {
     try {
       var raw = localStorage.getItem('gemstorm.v2');
-      if (raw) { var o = JSON.parse(raw); for (var k in o) if (o[k] != null) SAVE[k] = o[k]; if (!SAVE.bank || typeof SAVE.bank !== 'object') SAVE.bank = {}; if (!Array.isArray(SAVE.purchases)) SAVE.purchases = []; if (!SAVE.ads || typeof SAVE.ads !== 'object') SAVE.ads = { day: '', rw: 0, lv: 0, last: 0 }; return; }
+      if (raw) { var o = JSON.parse(raw); for (var k in o) if (o[k] != null) SAVE[k] = o[k]; if (!SAVE.bank || typeof SAVE.bank !== 'object') SAVE.bank = {}; if (!Array.isArray(SAVE.purchases)) SAVE.purchases = []; if (!SAVE.ads || typeof SAVE.ads !== 'object') SAVE.ads = { day: '', rw: 0, lv: 0, last: 0 }; convertTwist(); return; }
       var old = localStorage.getItem('gemstorm.v1');
       if (!old) return;
       var v = JSON.parse(old), OLD = ['spark', 'glow', 'gemrush', 'cold', 'shine', 'bedrock', 'prism', 'rubble', 'glacier', 'pressure', 'quarry', 'frostbite', 'vault', 'overload', 'gemstorm'];
@@ -1400,9 +1405,17 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       for (var i = 0; i < Math.min(OLD.length, v.unlocked || 1); i++) hi = Math.max(hi, idx(OLD[i]));
       SAVE.unlocked = Math.max(1, Math.min(LV.length, hi + 1));
       SAVE.coins = starSum * 5;
+      convertTwist();
     } catch (e) {}
   })();
   function dailyReward(streak) { return 25 + 5 * Math.min(10, Math.max(1, streak) - 1); }
+  // v4: Twist is gone (rotation is free), so banked Twist charges become coins (40 each)
+  function convertTwist() {
+    var n = 0;
+    ['rotate', 'twist'].forEach(function (k) { if (SAVE.bank && SAVE.bank[k] > 0) { n += Math.floor(SAVE.bank[k]); delete SAVE.bank[k]; } if (SAVE.bank) delete SAVE.bank[k]; });
+    if (n > 0) { SAVE.coins += 40 * n; SAVE.twistRefund = (SAVE.twistRefund || 0) + n; }
+    try { localStorage.setItem('gemstorm.v2', JSON.stringify(SAVE)); } catch (e) {}
+  }
   function save() { try { localStorage.setItem('gemstorm.v2', JSON.stringify(SAVE)); } catch (e) {} }
   AU.musicOn = SAVE.music; AU.sfxOn = SAVE.sfx;
   G.setSkin(SAVE.skin);
@@ -1869,15 +1882,18 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
 
   // ---------- tray ----------
   function drawTray() {
+    var hintA = (SAVE.seen.rotate || 0) < 12 ? 0.6 : 0.32;
+    if (!stuck) text('↻  Tap to rotate  ·  Hold to drag', W / 2, L.trayY + L.trayH - 9, 10, { weight: 700, fill: 'rgba(255,255,255,' + hintA + ')', shadow: false });
     for (var ti = 0; ti < 3; ti++) {
       var p = game.tray[ti]; var sc = slotCenter(ti);
       if (!p || (drag && drag.ti === ti)) continue;
       var k = (T - trayAnim[ti]) / 0.35, s = back(k);
       if (k < 0) continue;
-      var fits = C.fitsAnywhere(game.board, p);
+      var fits = C.fitsAnyRot(game.board, p);
       var rot = 0; if (rotAnim[ti] != null) { var rk = (T - rotAnim[ti]) / 0.25; if (rk < 1) rot = -(1 - ease(rk)) * Math.PI / 2; else delete rotAnim[ti]; }
       ctx.save(); ctx.translate(sc.x, sc.y); ctx.scale(s, s); ctx.translate(-sc.x, -sc.y);
-      if (targeting === 'rotate') { ctx.beginPath(); ctx.arc(sc.x, sc.y, L.trayCell * 2.6, 0, 7); ctx.fillStyle = 'rgba(94,234,212,' + (0.12 + 0.08 * Math.sin(T * 6)) + ')'; ctx.fill(); }
+      if (pend && pend.ti === ti) { var hk = Math.min(1, (T - pend.t0) / HOLD_MS_S); ctx.beginPath(); ctx.arc(sc.x, sc.y, L.trayCell * 2.4, -Math.PI / 2, -Math.PI / 2 + hk * Math.PI * 2); ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(94,234,212,0.75)'; ctx.stroke(); }
+      if (tapPop[ti] != null) { var pk = (T - tapPop[ti]) / 0.22; if (pk < 1) { var ps = 1 + 0.1 * Math.sin(pk * Math.PI); ctx.translate(sc.x, sc.y); ctx.scale(ps, ps); ctx.translate(-sc.x, -sc.y); } else delete tapPop[ti]; }
       var lk = game.isLocked(ti);
       drawPiece(p, sc.x, sc.y, L.trayCell, fits && !lk ? 1 : 0.35, rot);
       ctx.restore();
@@ -2817,13 +2833,14 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       p = panel(pw, 560);
       text('HOW TO PLAY', cx, p.y + 40, 26, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 5 });
       var items = [
-        ['lines', 'Drag pieces onto the board. Fill a whole row or column to clear it.'],
+        ['lines', 'Tap a tray piece to rotate it. Hold it, or drag it straight away, to pick it up and place it on the board.'],
+        ['lines', 'Fill a whole row or column to clear it.'],
         ['score', 'Clear on back-to-back turns to build a STREAK, up to ×6 points. Three turns with no clear ends it.'],
         ['prism', 'PRISM: clear a line that is all one color for a big bonus.'],
         ['gems', 'Gem blocks give extra power charge when they clear.'],
-        ['bomb', 'Clears charge your 5 powers. Tap a glowing one to use it.'],
+        ['bomb', 'Clears charge your 4 powers. Tap a glowing one to use it, or buy one with coins.'],
         ['cascades', 'GRAVITY mode: blocks fall after a clear and chain-react for huge combos.'],
-        ['stone', 'The game ends when none of your pieces fit.']
+        ['stone', 'The game ends when none of your pieces fit, even after rotating them.']
       ];
       var y = p.y + 82;
       items.forEach(function (it) {
@@ -2953,6 +2970,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       T += dt; DT = dt || 0.0001;
       if (modal && !ad) modal.t += dt;
       if (timers.length) { var due = timers.filter(function (tm) { return T >= tm.at; }); timers = timers.filter(function (tm) { return T < tm.at; }); due.forEach(function (tm) { tm.fn(); }); }
+      if (pend && T - pend.t0 >= HOLD_S && !modal && scene === 'game' && !game.over) liftPend();
       if (scene === 'game') updSeq();
       comboGlow = Math.max(0, comboGlow - dt * 1.2);
       updFx(dt);
@@ -2974,6 +2992,27 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   }
 
   // ---------- input ----------
+  // Tray controls (v4): tap = rotate 90° clockwise (free), hold >= 200 ms or move > 10 px = lift and drag to place
+  var pend = null, tapPop = {}, DRAG_PX = 10, HOLD_S = 0.2, TAP_MAX_S = 0.25, HOLD_MS_S = HOLD_S;
+  function liftPend() {
+    if (!pend) return;
+    drag = { ti: pend.ti, x: pend.x, y: pend.y, t0: T, touch: pend.touch }; pend = null; AU.play('pickup');
+  }
+  function pieceKey(p) { return p.w + 'x' + p.h + ':' + p.cells.map(function (q) { return q[0] + ',' + q[1]; }).join(';'); }
+  function tapRotate(ti) {
+    var p = game.tray[ti]; if (!p || game.isLocked(ti)) return;
+    var before = pieceKey(p), gemBefore = p.gem;
+    C.rotatePiece(p);
+    var changed = pieceKey(p) !== before || p.gem !== gemBefore;
+    tapPop[ti] = T;
+    var sc = slotCenter(ti);
+    if (changed) { rotAnim[ti] = T; AU.play('rotate', { rate: 1 + Math.random() * 0.06 }); rings.push({ x: sc.x, y: sc.y, r0: 8, r1: L.trayCell * 2.2, w: 3, t: 0, max: 0.3, col: 'rgba(94,234,212,A)' }); }
+    else { AU.play('rotate', { vol: 0.45, rate: 1.3 }); }
+    burst(sc.x, sc.y, '#5eead4', changed ? 8 : 4, 140, { kind: 'spark', g: 0, life: 0.35 });
+    SAVE.seen.rotate = (SAVE.seen.rotate || 0) + 1; save();
+    // rotating can rescue a stuck board
+    if (stuck && game.anyFit()) { stuck = false; toast = null; }
+  }
   function pt(e) { var r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
   function boardCell(x, y) { var c = Math.floor((x - L.bx) / L.cell), r = Math.floor((y - L.by) / L.cell); return r >= 0 && r < N && c >= 0 && c < N ? { r: r, c: c } : null; }
   function trayHit(x, y) { if (y < L.trayY - 10 || y > L.trayY + L.trayH) return -1; var t = Math.floor((x - L.x0) / L.slotW); return t >= 0 && t < 3 ? t : -1; }
@@ -2986,10 +3025,10 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     if (!modal && scene === 'game' && !game.over && !seq && shots.length === 0) {
       if (targeting === 'bomb' || targeting === 'laser') { var bc = boardCell(p.x, p.y); if (bc) { aim = bc; return; } }
       var ti = trayHit(p.x, p.y);
-      if (ti >= 0 && game.tray[ti] && game.isLocked(ti) && targeting !== 'rotate') { AU.play('deny'); rotAnim[ti] = T; showToast('The boss locked this piece for ' + game.locked.turns + ' more move' + (game.locked.turns > 1 ? 's' : ''), 1.6); return; }
-      if (ti >= 0 && game.tray[ti] && T - trayAnim[ti] > 0.15) {
-        if (targeting === 'rotate') { var ev = game.usePower('rotate', ti); if (ev) { AU.play('rotate'); rotAnim[ti] = T; targeting = null; toast = null; var sc = slotCenter(ti); burst(sc.x, sc.y, '#5eead4', 16, 220, { kind: 'spark', g: 0 }); afterPower(ev); } return; }
-        if (!targeting) { drag = { ti: ti, x: p.x, y: p.y, t0: T, touch: e.pointerType !== 'mouse' }; AU.play('pickup'); return; }
+      if (ti >= 0 && game.tray[ti] && game.isLocked(ti)) { AU.play('deny'); rotAnim[ti] = T; showToast('The boss locked this piece for ' + game.locked.turns + ' more move' + (game.locked.turns > 1 ? 's' : ''), 1.6); return; }
+      if (ti >= 0 && game.tray[ti] && T - trayAnim[ti] > 0.15 && !targeting) {
+        // press on a tray piece: a quick tap rotates it, a hold or a move lifts it for dragging
+        pend = { ti: ti, x0: p.x, y0: p.y, x: p.x, y: p.y, t0: T, touch: e.pointerType !== 'mouse' }; return;
       }
     }
     if (scene === 'game' && !modal && (seq || shots.length) && trayHit(p.x, p.y) >= 0) return;
@@ -2998,6 +3037,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   cv.addEventListener('pointermove', function (e) {
     if (e.pointerId !== activePointer) return; e.preventDefault();
     var p = pt(e);
+    if (pend) { pend.x = p.x; pend.y = p.y; if (Math.hypot(p.x - pend.x0, p.y - pend.y0) > DRAG_PX) liftPend(); return; }
     if (drag) { drag.x = p.x; drag.y = p.y; return; }
     if (aim) { var bc = boardCell(p.x, p.y); if (bc) aim = bc; return; }
     if (press) { var h = findHit(p.x, p.y); if (!h || h.id !== press.id) press = null; }
@@ -3005,6 +3045,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   function up(e) {
     if (e.pointerId !== activePointer) return; activePointer = null;
     var p = pt(e);
+    if (pend) { var pd = pend; pend = null; if (T - pd.t0 < TAP_MAX_S && Math.hypot(p.x - pd.x0, p.y - pd.y0) <= DRAG_PX) tapRotate(pd.ti); return; }
     if (drag) {
       var g = dragGeom(), ti = drag.ti; drag = null;
       if (g.valid) { var ev = game.place(ti, g.r, g.c); if (ev) handlePlace(ev); }
@@ -3017,7 +3058,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     if (!h && targeting && scene === 'game') { targeting = null; showToast('Cancelled', 0.8); }
   }
   cv.addEventListener('pointerup', up);
-  cv.addEventListener('pointercancel', function (e) { if (e.pointerId === activePointer) { activePointer = null; if (drag) trayAnim[drag.ti] = T - 0.2; drag = null; aim = null; press = null; } });
+  cv.addEventListener('pointercancel', function (e) { if (e.pointerId === activePointer) { activePointer = null; if (drag) trayAnim[drag.ti] = T - 0.2; drag = null; pend = null; aim = null; press = null; } });
   ['touchstart', 'touchmove', 'gesturestart', 'dblclick', 'contextmenu'].forEach(function (n) { document.addEventListener(n, function (e) { if (e.target === cv || n !== 'touchstart') e.preventDefault(); }, { passive: false }); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && targeting) targeting = null; });
 
