@@ -585,6 +585,13 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     var b = this.board, self = this;
     return this.tray.some(function (p, i) { return p && !self.isLocked(i) && fitsAnyRot(b, p); });
   };
+  // v7: explain a stuck tray. Pieces can be rotated freely, so this checks every rotation.
+  Game.prototype.stuckInfo = function () {
+    var b = this.board, self = this, empty = 0, left = 0, fitsIfUnlocked = false, fitsUnlocked = false;
+    for (var i = 0; i < N * N; i++) if (!b[i]) empty++;
+    this.tray.forEach(function (p, ti) { if (!p) return; left++; var f = fitsAnyRot(b, p); if (self.isLocked(ti)) { if (f) fitsIfUnlocked = true; } else if (f) fitsUnlocked = true; });
+    return { empty: empty, left: left, fitsUnlocked: fitsUnlocked, lockedBlocks: !!self.locked && fitsIfUnlocked && !fitsUnlocked };
+  };
   Game.prototype.checkEnd = function (ev) {
     var lv = this.levelMode();
     if (lv && this.goalsMet()) { this.won = true; this.over = true; ev.win = true; return; }
@@ -1014,6 +1021,48 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
 <script>/* Gemstorm graphics helpers — original canvas art */
 (function (root) {
   'use strict';
+
+  // v7: iOS Safari throws IndexSizeError ("The index is not in the allowed range.") for negative
+  // arc/ellipse/arcTo radii, negative radial-gradient radii, color stops outside 0..1, and
+  // drawImage source rects outside the source. Clamp those arguments so rendering never throws.
+  (function () {
+    if (typeof CanvasRenderingContext2D === 'undefined' || CanvasRenderingContext2D.prototype.__gemSafe) return;
+    var P = CanvasRenderingContext2D.prototype; P.__gemSafe = true;
+    function rad(v) { v = +v; return v >= 0 ? v : 0; } // also maps NaN to 0
+    var arc = P.arc;
+    P.arc = function (x, y, r, a0, a1, ccw) { return ccw === undefined ? arc.call(this, x, y, rad(r), a0, a1) : arc.call(this, x, y, rad(r), a0, a1, ccw); };
+    if (P.ellipse) { var ell = P.ellipse; P.ellipse = function (x, y, rx, ry, rot, a0, a1, ccw) { return ccw === undefined ? ell.call(this, x, y, rad(rx), rad(ry), rot, a0, a1) : ell.call(this, x, y, rad(rx), rad(ry), rot, a0, a1, ccw); }; }
+    var arcTo = P.arcTo; P.arcTo = function (x1, y1, x2, y2, r) { return arcTo.call(this, x1, y1, x2, y2, rad(r)); };
+    if (P.roundRect) { var rrect = P.roundRect; P.roundRect = function (x, y, w, h, rr) {
+      if (Array.isArray(rr)) rr = rr.map(function (v) { return v && typeof v === 'object' ? { x: rad(v.x), y: rad(v.y) } : rad(v); });
+      else if (rr && typeof rr === 'object') rr = { x: rad(rr.x), y: rad(rr.y) };
+      else if (rr !== undefined) rr = rad(rr);
+      return rrect.call(this, x, y, w, h, rr); }; }
+    var crg = P.createRadialGradient;
+    P.createRadialGradient = function (x0, y0, r0, x1, y1, r1) { return crg.call(this, x0, y0, rad(r0), x1, y1, Math.max(0.01, rad(r1))); };
+    if (typeof CanvasGradient !== 'undefined') { var acs = CanvasGradient.prototype.addColorStop;
+      CanvasGradient.prototype.addColorStop = function (o, c) { o = +o; if (!(o >= 0)) o = 0; else if (o > 1) o = 1; return acs.call(this, o, c); }; }
+    var di = P.drawImage;
+    P.drawImage = function (img) {
+      var a = arguments;
+      if (a.length === 9) {
+        var sw0 = img && (img.naturalWidth || img.videoWidth || img.width), sh0 = img && (img.naturalHeight || img.videoHeight || img.height);
+        var sx = +a[1], sy = +a[2], sw = +a[3], sh = +a[4], dx = +a[5], dy = +a[6], dw = +a[7], dh = +a[8];
+        if (!(sw0 > 0) || !(sh0 > 0)) return;
+        if (sw < 0) { sx += sw; sw = -sw; } if (sh < 0) { sy += sh; sh = -sh; }
+        if (!(sw > 0) || !(sh > 0)) return;
+        var x0 = Math.max(0, sx), y0 = Math.max(0, sy), x1 = Math.min(sw0, sx + sw), y1 = Math.min(sh0, sy + sh);
+        if (!(x1 > x0) || !(y1 > y0)) return;
+        if (x0 !== sx || y0 !== sy || x1 - x0 !== sw || y1 - y0 !== sh) { // crop proportionally
+          var fx = dw / sw, fy = dh / sh;
+          dx += (x0 - sx) * fx; dy += (y0 - sy) * fy; dw = (x1 - x0) * fx; dh = (y1 - y0) * fy;
+        }
+        return di.call(this, img, x0, y0, x1 - x0, y1 - y0, dx, dy, dw, dh);
+      }
+      if (img && !(img.naturalWidth || img.videoWidth || img.width) && img.width === 0) return;
+      return di.apply(this, a);
+    };
+  })();
   var PAL = [
     { name: 'ruby', h: 350, s: 92, l: 58 },
     { name: 'amber', h: 28, s: 98, l: 56 },
@@ -3072,7 +3121,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       var share = n === parts2.length - 1 ? left : Math.round(ev.bossDmg * pt.raw / tot); left -= share;
       var big = share >= 40;
       shoot(pt.x, pt.y, bp.x, bp.y - 10, pt.at - T, 0.5, '#ffe27a', big ? 16 : 11, 90, function () {
-        bossFx.hit = T; bossFx.hpShown = Math.max(game.boss.hp, bossFx.hpShown - share); bossFx.nums.push({ v: share, t: T, dx: (Math.random() - 0.5) * 40, big: big });
+        if (!bossFx || !game || !game.boss) return; bossFx.hit = T; bossFx.hpShown = Math.max(game.boss.hp, bossFx.hpShown - share); bossFx.nums.push({ v: share, t: T, dx: (Math.random() - 0.5) * 40, big: big });
         AU.play('boss_hit', { rate: big ? 0.85 : 1 + Math.random() * 0.1 }); shake = Math.max(shake, big ? 10 : 5);
         burst(bp.x, bp.y, '#ffe27a', big ? 30 : 16, 380, { kind: 'spark', g: 0 }); burst(bp.x, bp.y, 'rgb(' + BS.GLOW[game.boss.id] + ')', 12, 300, {});
         if (big) hitStop = Math.max(hitStop, 0.07);
@@ -3096,6 +3145,14 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     for (var i = 0; i < k; i++) coinFx.push({ x0: x + (Math.random() - 0.5) * 50, y0: y + (Math.random() - 0.5) * 30, x1: cp.x, y1: cp.y, t: -i * 0.05, max: 0.7 + Math.random() * 0.2 });
   }
   function coinPos() { return scene === 'game' ? { x: W / 2, y: H * 0.3 } : { x: L.x0 + L.colW - 52, y: SAFE.t + 30 }; }
+  // v7: accurate stuck message. "Out of room" only when the board is actually nearly full;
+  // otherwise say that the remaining pieces don't fit anywhere, even rotated.
+  function stuckText() {
+    var info = game.stuckInfo ? game.stuckInfo() : { empty: 0 };
+    if (info.lockedBlocks) return 'The boss locked the only piece that fits!';
+    if (info.empty >= 12) return 'No space fits your remaining piece' + (info.left > 1 ? 's' : '') + ', even rotated (' + info.empty + ' gaps are too small or scattered).';
+    return 'Out of room!';
+  }
   function endCheck(ev, dur) {
     dur = dur || 0;
     stuck = !!ev.stuck && !game.over;
@@ -3140,7 +3197,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
       later(dur + extra + 0.5, function () { AU.play('gameover'); AU.duck(0.35); });
       later(dur + extra + 1.3 + cnt * 0.012, function () { offerContinue(ev.lose); });
     } else if (stuck) {
-      later(dur, function () { if (stuck) showToast('No room! Use a power-up, or give up', 3); });
+      later(dur, function () { if (stuck) showToast(stuckText() + ' Use a power-up, or give up', 3.2); });
     }
   }
   function fireTarget(r, c) {
@@ -3543,7 +3600,8 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
   function drawContinueModal(m) {
     var cx = W / 2, w = Math.min(L.colW - 32, 350), p = panel(w, game.adCont ? 404 : 472), left = Math.max(0, CONT_TIME - m.t), price = contPrice(), afford = SAVE.coins >= price;
     text('CONTINUE?', cx, p.y + 44, 32, { weight: 900, fill: '#ffd84d', stroke: '#2b0a4a', sw: 6 });
-    text(m.why === 'bomb' ? 'A timer bomb went off!' : m.why === 'moves' ? 'Out of moves' : 'Out of room', cx, p.y + 76, 15, { weight: 800, fill: '#ff8fb8', shadow: false });
+    var roomy = m.why !== 'bomb' && m.why !== 'moves' && game.stuckInfo && game.stuckInfo().empty >= 12;
+    text(m.why === 'bomb' ? 'A timer bomb went off!' : m.why === 'moves' ? 'Out of moves' : roomy ? 'Your pieces don\'t fit anywhere, even rotated' : 'Out of room', cx, p.y + 76, roomy ? 13 : 15, { weight: 800, fill: '#ff8fb8', shadow: false });
     var rr = 40, ry = p.y + 136;
     ctx.beginPath(); ctx.arc(cx, ry, rr, 0, 7); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fill();
     ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.strokeStyle = left < 3 ? '#ff4d6d' : '#ffd84d'; ctx.beginPath(); ctx.arc(cx, ry, rr, -Math.PI / 2, -Math.PI / 2 + (left / CONT_TIME) * Math.PI * 2); ctx.stroke();
@@ -3961,7 +4019,7 @@ noscript div{color:#fff;font:16px system-ui,sans-serif;padding:24px}
     }
     if (m.type === 'win' || m.type === 'lose') {
       var win = m.type === 'win'; p = panel(pw, 400);
-      text(win ? (m.boss ? 'BOSS DEFEATED!' : game.mode === 'daily' ? 'DAILY DONE!' : 'LEVEL CLEAR!') : (m.why === 'moves' ? 'OUT OF MOVES' : m.why === 'bomb' ? 'KABOOM!' : 'OUT OF ROOM'), cx, p.y + 46, 28, { weight: 900, fill: win ? '#7dffb0' : '#ff8fb8', stroke: '#2b0a4a', sw: 5 });
+      text(win ? (m.boss ? 'BOSS DEFEATED!' : game.mode === 'daily' ? 'DAILY DONE!' : 'LEVEL CLEAR!') : (m.why === 'moves' ? 'OUT OF MOVES' : m.why === 'bomb' ? 'KABOOM!' : (game.stuckInfo && game.stuckInfo().empty >= 12 ? 'NO FIT LEFT' : 'OUT OF ROOM')), cx, p.y + 46, 28, { weight: 900, fill: win ? '#7dffb0' : '#ff8fb8', stroke: '#2b0a4a', sw: 5 });
       if (win) {
         for (var k = 0; k < 3; k++) {
           var sk = back((m.t - 0.25 - k * 0.22) / 0.35); if (sk <= 0) continue;
